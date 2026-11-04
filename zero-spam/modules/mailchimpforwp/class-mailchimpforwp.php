@@ -62,6 +62,8 @@ class MailchimpForWP {
 	 * @param MC4WP_Form_Element $element Form element.
 	 */
 	public function add_honeypot( $content, $form, $element ) {
+		unset( $form, $element ); // Passed by Mailchimp for WordPress; not needed here.
+
 		$content .= \ZeroSpam\Core\Utilities::honeypot_field();
 
 		return $content;
@@ -201,7 +203,7 @@ class MailchimpForWP {
 			'recommended' => 'enabled',
 		);
 
-		$message = __( 'Your IP has been flagged as spam/malicious.', 'zero-spam' );
+		$message = \ZeroSpam\Core\Utilities::spam_message();
 
 		$settings['mailchimp4wp_spam_message'] = array(
 			'title'       => __( 'Mailchimp Spam/Malicious Message', 'zero-spam' ),

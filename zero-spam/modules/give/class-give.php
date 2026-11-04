@@ -61,6 +61,8 @@ class Give {
 	 * @param array $valid_data List of Valid Data.
 	 */
 	public function process_form( $valid_data ) {
+		unset( $valid_data ); // Passed by GiveWP; the submission is read from $_POST.
+
 		// Get post values.
 		// @codingStandardsIgnoreLine
 		$post_data = give_clean( $_POST );
@@ -143,7 +145,6 @@ class Give {
 	public function sections( $sections ) {
 		$sections['givewp'] = array(
 			'title'    => __( 'GiveWP', 'zero-spam' ),
-			'icon'     => 'modules/give/icon-givewp.png',
 			'supports' => array( 'honeypot', 'email' ),
 		);
 
@@ -185,7 +186,7 @@ class Give {
 			'recommended' => 'enabled',
 		);
 
-		$message = __( 'We\'re sorry, but we\'re unable to process the transaction. Your IP has been flagged as possible spam.', 'zero-spam' );
+		$message = \ZeroSpam\Core\Utilities::spam_message();
 
 		$settings['givewp_spam_message'] = array(
 			'title'       => __( 'Flagged Message', 'zero-spam' ),

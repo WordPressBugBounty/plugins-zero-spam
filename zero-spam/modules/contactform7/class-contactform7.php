@@ -168,7 +168,6 @@ class ContactForm7 {
 	public function sections( $sections ) {
 		$sections['contactform7'] = array(
 			'title'    => __( 'Contact Form 7', 'zero-spam' ),
-			'icon'     => 'modules/contactform7/icon-cf7.png',
 			'supports' => array( 'honeypot', 'davidwalsh', 'email', 'words' ),
 		);
 
@@ -196,7 +195,7 @@ class ContactForm7 {
 			'recommended' => 'enabled',
 		);
 
-		$message = __( 'Your IP has been flagged as spam/malicious.', 'zero-spam' );
+		$message = \ZeroSpam\Core\Utilities::spam_message();
 
 		$settings['contactform7_spam_message'] = array(
 			'title'       => __( 'Flagged Message', 'zero-spam' ),

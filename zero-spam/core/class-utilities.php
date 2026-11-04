@@ -33,7 +33,7 @@ class Utilities {
 	 *
 	 * @since 5.7.14
 	 *
-	 * @param string $relative_path Path relative to the plugin directory, e.g. assets/css/admin.css.
+	 * @param string $relative_path Path relative to the plugin directory, e.g. assets/fonts/fonts.css.
 	 * @return string Version for wp_enqueue_style()/wp_enqueue_script().
 	 */
 	public static function asset_version( string $relative_path ): string {
@@ -54,6 +54,85 @@ class Utilities {
 		}
 
 		return ZEROSPAM_VERSION;
+	}
+
+	/**
+	 * The current user's display preferences for Zero Spam's 6.0 screens
+	 * (ui/prefs: `theme` light, dark or auto; `reduce_motion`), as the
+	 * markup's data-zs-theme and data-zs-motion attributes need them.
+	 *
+	 * "auto" follows the operating system only inside the plugin's own
+	 * screens (the app shell). Elsewhere in wp-admin (the dashboard widget
+	 * under WordPress's white postbox header) "auto" renders light; dark
+	 * only when the user chose dark.
+	 *
+	 * @since 6.0.0
+	 *
+	 * @param bool     $plugin_screen Whether the markup is on one of the plugin's own screens.
+	 * @param int|null $user_id       User (default: the current user).
+	 * @return array{theme: string, reduce_motion: bool} Theme: light, dark or auto (auto only on the plugin's screens).
+	 */
+	public static function display_prefs( bool $plugin_screen = true, ?int $user_id = null ): array {
+		$stored = get_user_meta( $user_id ?? get_current_user_id(), 'zerospam_ui', true );
+		$theme  = is_array( $stored ) && isset( $stored['theme'] ) && in_array( $stored['theme'], array( 'light', 'dark', 'auto' ), true ) ? (string) $stored['theme'] : 'auto';
+
+		if ( ! $plugin_screen && 'auto' === $theme ) {
+			$theme = 'light';
+		}
+
+		return array(
+			'theme'         => $theme,
+			'reduce_motion' => is_array( $stored ) && isset( $stored['reduce_motion'] ) && true === $stored['reduce_motion'],
+		);
+	}
+
+	/**
+	 * Admin pages other code links to, by view: [ path, network ].
+	 *
+	 * @var array<string, array{0: string, 1: bool}>
+	 */
+	const ADMIN_LINKS = array(
+		'activity'         => array( 'admin.php?page=zero-spam-activity', false ),
+		'api-monitoring'   => array( 'admin.php?page=zero-spam-settings&tab=api', false ),
+		'license'          => array( 'admin.php?page=zero-spam-protection&tab=intelligence&card=zerospam', false ),
+		'network-activity' => array( 'admin.php?page=zero-spam-network&tab=stats', true ),
+		'network-license'  => array( 'admin.php?page=zero-spam-network&tab=settings', true ),
+		'settings'         => array( 'admin.php?page=zero-spam-settings', false ),
+		'network-settings' => array( 'admin.php?page=zero-spam-network&tab=settings', true ),
+		'no-lockout'       => array( 'admin.php?page=zero-spam-rules&tab=no-lockout', false ),
+		'allowlist'        => array( 'admin.php?page=zero-spam-rules&tab=allowlist', false ),
+		'proxies'          => array( 'admin.php?page=zero-spam-settings&section=proxies', false ),
+	);
+
+	/**
+	 * Address of a Zero Spam admin view.
+	 *
+	 * @since 6.0.0
+	 *
+	 * @param string $view activity, api-monitoring, license, settings, no-lockout, allowlist, proxies, network-activity, network-license or network-settings.
+	 * @return string Unescaped admin URL, or '' for an unknown view.
+	 */
+	public static function admin_link( string $view ): string {
+		if ( ! isset( self::ADMIN_LINKS[ $view ] ) ) {
+			return '';
+		}
+
+		list( $path, $network ) = self::ADMIN_LINKS[ $view ];
+
+		return $network ? network_admin_url( $path ) : admin_url( $path );
+	}
+
+	/**
+	 * Address of the activity log: the Activity screen, or the network
+	 * page's Statistics tab.
+	 *
+	 * @since 6.0.0
+	 *
+	 * @param bool $network Whether the network admin's activity is wanted.
+	 * @return string Unescaped admin URL.
+	 */
+	public static function activity_url( bool $network = false ): string {
+		return self::admin_link( $network ? 'network-activity' : 'activity' );
 	}
 
 	/**
@@ -278,11 +357,9 @@ class Utilities {
 		 */
 		$htaccess_file = (string) apply_filters( 'zerospam_htaccess_file', get_home_path() . '.htaccess' );
 		if ( wp_is_writable( $htaccess_file ) ) {
+			// No IP is blocked any more: the empty list clears the rules between
+			// the markers, so the last unblocked address is not left denied.
 			$lines = self::htaccess_rules( (string) $settings );
-
-			if ( empty( $lines ) ) {
-				return false;
-			}
 
 			if ( insert_with_markers( $htaccess_file, 'Zero Spam for WordPress', $lines ) ) {
 				return true;
@@ -366,6 +443,9 @@ class Utilities {
 		$module_settings[ $key ] = $value;
 
 		update_option( "zero-spam-$module", $module_settings, true );
+
+		// Saved settings make the site configured (and end a pending first-run setup).
+		\ZeroSpam\Core\Admin\Onboarding::settings_saved();
 
 		return true;
 	}
@@ -489,6 +569,17 @@ class Utilities {
 	}
 
 	/**
+	 * Forgets the allowed words and minimum word length read in this request
+	 * (after they are changed).
+	 *
+	 * @since 6.0.0
+	 */
+	public static function reset_word_caches(): void {
+		self::$allowed_words_cache = null;
+		self::$min_length_cache    = null;
+	}
+
+	/**
 	 * Returns the cached minimum disallowed word length setting.
 	 *
 	 * @since 5.7.8
@@ -581,8 +672,9 @@ class Utilities {
 
 			// Check against disallowed words list.
 			// Note: email values that pass the blocked domain check above will
-			// still be checked here for disallowed words. This is intentional —
-			// an email address can contain spam strings regardless of its domain.
+			// still be checked here for disallowed words, as whole words
+			// (is_disallowed()): an address can hold a spam word, but not by
+			// accident in the middle of someone's name.
 			if ( $check_disallowed && self::is_disallowed( $value ) ) {
 				$errors[] = 'disallowed_list';
 				break;
@@ -668,6 +760,7 @@ class Utilities {
 	 *
 	 * @since 5.0.0
 	 * @since 5.7.8 Added allowed words and minimum word length support.
+	 * @since 6.0.0 Entries match whole inside email addresses (matches_whole()).
 	 *
 	 * @param string $content The content to check.
 	 * @return bool True if the content contains a disallowed word.
@@ -683,7 +776,8 @@ class Utilities {
 		$disallowed_words = explode( "\n", $disallowed_keys );
 
 		// Ensure HTML tags are not being used to bypass the list of disallowed characters and words.
-		$content = wp_strip_all_tags( $content );
+		$content  = wp_strip_all_tags( $content );
+		$is_email = (bool) is_email( $content );
 
 		foreach ( (array) $disallowed_words as $word ) {
 			$word = trim( $word );
@@ -702,16 +796,49 @@ class Utilities {
 				continue;
 			}
 
-			// Do some escaping magic so that '#' chars in the spam words don't break things.
-			$word = preg_quote( $word, '#' );
+			// Most of a long list is not in the content at all: no regular expression for those.
+			if ( false === stripos( $content, $word ) ) {
+				continue;
+			}
 
-			$pattern = "#$word#i";
-			if ( preg_match( $pattern, $content ) ) {
+			$has_at = false !== strpos( $word, '@' );
+
+			if ( ! $is_email && ! $has_at ) {
+				return true;
+			}
+
+			if ( self::matches_whole( $word, $content, $has_at ) ) {
 				return true;
 			}
 		}
 
 		return false;
+	}
+
+	/**
+	 * Whether a disallowed entry appears whole in an email address.
+	 *
+	 * A list entry such as "ugg" or "123@" must not refuse hugg@example.com or
+	 * jane123@example.com: people do not choose what their address happens to
+	 * contain. An edge of the entry that is a letter or digit must not run on
+	 * into another one, and an entry with an @ must match the whole name or
+	 * domain label next to it, so "123@" also passes jane.123@example.com. An
+	 * edge that is punctuation, as in "@gmai.", is the entry's own boundary.
+	 *
+	 * @since 6.0.0
+	 *
+	 * @param string $word    The list entry.
+	 * @param string $content The content.
+	 * @param bool   $has_at  Whether the entry holds an @.
+	 * @return bool True if it appears whole.
+	 */
+	private static function matches_whole( string $word, string $content, bool $has_at ): bool {
+		// Bytes above 0x7F are the letters of other alphabets (no /u: invalid UTF-8 would stop every match).
+		$letters = 'a-z0-9\\x80-\\xff';
+		$before  = ctype_alnum( $word[0] ) ? '(?<![' . $letters . ( $has_at ? '._+\\-' : '' ) . '])' : '';
+		$after   = ctype_alnum( substr( $word, -1 ) ) ? '(?![' . $letters . ( $has_at ? '\\-' : '' ) . '])' : '';
+
+		return 1 === preg_match( '#' . $before . preg_quote( $word, '#' ) . $after . '#i', $content );
 	}
 
 	/**
@@ -726,12 +853,27 @@ class Utilities {
 	}
 
 	/**
+	 * The default message a blocked submission gets.
+	 *
+	 * It is shown for every failed check (a form's hidden trap, disallowed
+	 * words, a blocked email domain, a reputation lookup), so it does not say
+	 * that the visitor's IP address was flagged: most of the time it was not.
+	 *
+	 * @since 6.0.0
+	 *
+	 * @return string The message.
+	 */
+	public static function spam_message(): string {
+		return __( 'This looks like spam, so it wasn\'t accepted. If we got that wrong, please try again or contact the site owner.', 'zero-spam' );
+	}
+
+	/**
 	 * Returns the default detection message.
 	 *
 	 * @param string $setting_msg_key Optional. Setting message key.
 	 */
 	public static function detection_message( $setting_msg_key = false ) {
-		$message = __( 'You have been flagged as spam/malicious user.', 'zero-spam' );
+		$message = self::spam_message();
 
 		if ( $setting_msg_key && ! empty( ZeroSpam\Core\Settings::get_settings( $setting_msg_key ) ) ) {
 			$message = ZeroSpam\Core\Settings::get_settings( $setting_msg_key );
